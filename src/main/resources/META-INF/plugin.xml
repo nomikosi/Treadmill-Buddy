@@ -85,6 +85,12 @@ limitations under the License.
             <action id="TreadmillBuddy.TogglePause"
                     class="com.codex.desktreadmill.actions.TogglePauseAction"
                     icon="AllIcons.Actions.Resume"/>
+            <action id="TreadmillBuddy.SpeedUp" class="com.codex.desktreadmill.actions.AdjustSpeedAction$Up">
+                <keyboard-shortcut keymap="$default" first-keystroke="control alt shift EQUALS"/>
+            </action>
+            <action id="TreadmillBuddy.SpeedDown" class="com.codex.desktreadmill.actions.AdjustSpeedAction$Down">
+                <keyboard-shortcut keymap="$default" first-keystroke="control alt shift MINUS"/>
+            </action>
             <action id="TreadmillBuddy.SaveSession"
                     class="com.codex.desktreadmill.actions.SaveSessionAction"
                     icon="AllIcons.Actions.MenuSaveall"/>

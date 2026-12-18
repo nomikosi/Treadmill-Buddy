@@ -44,6 +44,9 @@ public final class ProfilePanel {
     private final JBLabel heightLabel = new JBLabel();
     private final JBLabel goalValueLabel = new JBLabel();
     private final JBLabel weeklyGoalValueLabel = new JBLabel();
+    private final javax.swing.JSpinner backups = new javax.swing.JSpinner(new javax.swing.SpinnerNumberModel(3, 0, 10, 1));
+    private final javax.swing.JCheckBox completionSound = new javax.swing.JCheckBox(TreadmillBundle.message("settings.completionSound"));
+    private final javax.swing.JCheckBox intervalSound = new javax.swing.JCheckBox(TreadmillBundle.message("settings.intervalSound"));
     private final JPanel panel;
 
     /** Units currently reflected by the field texts, so a combo switch can convert them. */
@@ -77,6 +80,9 @@ public final class ProfilePanel {
                 .addLabeledComponent(weeklyGoalValueLabel, weeklyGoalValueField, 1, false)
                 .addLabeledComponent(new JBLabel(TreadmillBundle.message("settings.restDays")), streakRestDaysField, 1, false)
                 .addLabeledComponent(new JBLabel(TreadmillBundle.message("settings.streakRiskHour")), streakRiskHourField, 1, false)
+                .addLabeledComponent(new JBLabel(TreadmillBundle.message("settings.backups")), backups, 1, false)
+                .addComponent(completionSound)
+                .addComponent(intervalSound)
                 .addComponentFillVertically(new JPanel(new BorderLayout()), 0)
                 .getPanel();
         updateUnitLabels();
@@ -110,6 +116,9 @@ public final class ProfilePanel {
         weightField.setText(weightInput.display(profile.weightKg, fieldUnits));
         heightField.setText(heightInput.display(profile.heightCm, fieldUnits));
         algorithmCombo.setSelectedItem(settings.getSelectedAlgorithm());
+        backups.setValue(settings.getBackupCount());
+        completionSound.setSelected(settings.isCompletionSound());
+        intervalSound.setSelected(settings.isIntervalSound());
         autoPauseField.setText(String.valueOf(settings.getAutoPauseMinutes()));
         moveReminderField.setText(String.valueOf(settings.getMoveReminderMinutes()));
         goalTypeCombo.setSelectedItem(settings.getDailyGoalType());
@@ -141,6 +150,9 @@ public final class ProfilePanel {
     public void applyTo(TreadmillSettings settings) {
         settings.setProfile(getProfile());
         settings.setSelectedAlgorithm(getAlgorithm());
+        settings.setBackupCount((Integer) backups.getValue());
+        settings.setCompletionSound(completionSound.isSelected());
+        settings.setIntervalSound(intervalSound.isSelected());
         settings.setAutoPauseMinutes(getAutoPauseMinutes());
         settings.setMoveReminderMinutes(getMoveReminderMinutes());
         settings.setUnitSystem(getUnitSystem());
@@ -282,6 +294,9 @@ public final class ProfilePanel {
         return Math.abs(edited.weightKg - profile.weightKg) > 0.001
                 || Math.abs(edited.heightCm - profile.heightCm) > 0.001
                 || getAlgorithm() != settings.getSelectedAlgorithm()
+                || (Integer) backups.getValue() != settings.getBackupCount()
+                || completionSound.isSelected() != settings.isCompletionSound()
+                || intervalSound.isSelected() != settings.isIntervalSound()
                 || getAutoPauseMinutes() != settings.getAutoPauseMinutes()
                 || getMoveReminderMinutes() != settings.getMoveReminderMinutes()
                 || getUnitSystem() != settings.getUnitSystem()

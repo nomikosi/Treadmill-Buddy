@@ -15,10 +15,10 @@ public final class SaveSessionAction extends DumbAwareAction {
         if (engine.getSession() == null) {
             return;
         }
-        boolean persisted = engine.persistNow();
-        TreadmillNotifications.info(event.getProject(),
+        var project = event.getProject();
+        engine.saveAsync().thenAcceptAsync(persisted -> TreadmillNotifications.info(project,
                 TreadmillBundle.message("notification.title"),
-                TreadmillBundle.message(persisted ? "notification.session.saved" : "notification.session.saveFailed"));
+                TreadmillBundle.message(persisted ? "notification.session.saved" : "notification.session.saveFailed")), javax.swing.SwingUtilities::invokeLater);
     }
 
     @Override

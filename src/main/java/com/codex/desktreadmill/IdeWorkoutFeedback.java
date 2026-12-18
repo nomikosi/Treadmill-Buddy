@@ -1,5 +1,6 @@
 package com.codex.desktreadmill;
 
+import com.codex.desktreadmill.settings.TreadmillSettings;
 import com.codex.desktreadmill.engine.RecordTracker;
 import com.codex.desktreadmill.engine.WorkoutFeedback;
 import com.codex.desktreadmill.model.GoalType;
@@ -18,7 +19,9 @@ import java.util.Locale;
 public final class IdeWorkoutFeedback implements WorkoutFeedback {
     @Override
     public void intervalBlockStarted(boolean walking, long minutes) {
-        Toolkit.getDefaultToolkit().beep();
+        if (TreadmillSettings.getInstance().isIntervalSound()) {
+            Toolkit.getDefaultToolkit().beep();
+        }
         // Transient: a block chime is stale the moment the block ends, and a
         // three-hour interval walk would otherwise pile up a dozen dead rows.
         TreadmillNotifications.transientInfo(
@@ -29,7 +32,9 @@ public final class IdeWorkoutFeedback implements WorkoutFeedback {
 
     @Override
     public void sessionCompleted(SessionData session, UnitSystem units) {
-        Toolkit.getDefaultToolkit().beep();
+        if (TreadmillSettings.getInstance().isCompletionSound()) {
+            Toolkit.getDefaultToolkit().beep();
+        }
         TreadmillNotifications.info(
                 TreadmillBundle.message("notification.session.complete.title"),
                 completionMessage(session, units)
@@ -43,6 +48,12 @@ public final class IdeWorkoutFeedback implements WorkoutFeedback {
                 TreadmillBundle.message(weekly ? "notification.goal.weekly.content" : "notification.goal.content",
                         type.formatValue(target, units))
         );
+    }
+
+    @Override
+    public void streakMilestone(int days) {
+        TreadmillNotifications.info(TreadmillBundle.message("notification.title"),
+                TreadmillBundle.message("stats.milestone", days));
     }
 
     @Override

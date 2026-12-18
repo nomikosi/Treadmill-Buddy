@@ -53,22 +53,12 @@ public final class WorkoutMath {
         if (session.intervalWalking) {
             advanceOneSecond(session, profile);
         }
-        session.intervalPhaseSeconds++;
-        if (session.intervalWalkSeconds <= 0 || session.intervalBreakSeconds <= 0) {
-            return false;
-        }
-        long target = session.intervalWalking ? session.intervalWalkSeconds : session.intervalBreakSeconds;
-        if (session.intervalPhaseSeconds >= target) {
-            session.intervalWalking = !session.intervalWalking;
-            session.intervalPhaseSeconds = 0L;
-            return true;
-        }
-        return false;
+        return IntervalController.advance(session);
     }
 
     /** Seconds left in the current interval block, or 0 when not configured. */
     public static long intervalBlockRemaining(SessionData session) {
-        long target = session.intervalWalking ? session.intervalWalkSeconds : session.intervalBreakSeconds;
+        long target = IntervalController.duration(session);
         return Math.max(0L, target - session.intervalPhaseSeconds);
     }
 

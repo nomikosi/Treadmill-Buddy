@@ -25,6 +25,10 @@ public final class SessionJsonCodec {
     }
 
     public static List<SessionData> parseJson(String json) {
+        return readBackup(json).sessions();
+    }
+
+    public static SessionCsvCodec.CsvRead readBackup(String json) {
         List<SessionData> parsed = GSON.fromJson(json, SESSIONS);
         List<SessionData> sessions = new ArrayList<>();
         if (parsed != null) {
@@ -34,7 +38,8 @@ public final class SessionJsonCodec {
                 }
             }
         }
-        return sessions;
+        int skipped = parsed == null ? 0 : parsed.size() - sessions.size();
+        return new SessionCsvCodec.CsvRead(sessions, skipped, skipped > 0 ? "Missing session ID" : null);
     }
 
     static String writeActivityDays(List<DailyActivity> days) {

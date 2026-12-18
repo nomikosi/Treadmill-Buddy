@@ -71,7 +71,13 @@ public final class SessionTcxCodec {
         boolean useSegments = segmentTotalMeters > 0 && segmentTotalSeconds > 0
                 && segmentTotalSeconds == elapsed;
         double scale = useSegments ? totalMeters / segmentTotalMeters : 1.0;
-        for (long t = 0; ; t += 60) {
+        // Keep minute resolution for normal walks without building an unbounded
+        // document from an unusually long imported history.
+        long spacing = Math.max(60L, Math.ceilDiv(elapsed, 100_000L));
+        if (elapsed > Instant.MAX.getEpochSecond() - start.getEpochSecond()) {
+            throw new IllegalArgumentException("Workout end is outside the TCX date range");
+        }
+        for (long t = 0; ; t += spacing) {
             boolean last = t >= elapsed;
             long at = last ? elapsed : t;
             double meters;

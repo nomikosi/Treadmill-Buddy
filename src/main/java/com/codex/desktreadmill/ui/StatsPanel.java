@@ -33,6 +33,10 @@ public final class StatsPanel extends JPanel {
     private final ActivityHeatmap heatmap = new ActivityHeatmap();
     private final GoalMeter dailyGoal = new GoalMeter();
     private final GoalMeter weeklyGoal = new GoalMeter();
+    private final JBLabel calendar = new JBLabel();
+    private final JBLabel warning = new JBLabel(TreadmillBundle.message("status.writeFailed"));
+    private final javax.swing.Timer monitor = new javax.swing.Timer(1000,
+            event -> refreshWarning());
     private final JBLabel statsLabel = new JBLabel();
     private final JBLabel statusLabel = new JBLabel(TreadmillBundle.message("status.ready"));
 
@@ -58,7 +62,32 @@ public final class StatsPanel extends JPanel {
         add(heatmap);
         add(Box.createVerticalStrut(2));
         add(statsLabel);
+        calendar.setHorizontalAlignment(SwingConstants.CENTER);
+        calendar.setAlignmentX(CENTER_ALIGNMENT);
+        calendar.setFont(JBUI.Fonts.smallFont());
+        add(calendar);
         add(statusLabel);
+        warning.setAlignmentX(CENTER_ALIGNMENT);
+        warning.setForeground(com.intellij.ui.JBColor.RED);
+        warning.setVisible(false);
+        add(warning);
+    }
+
+    private void refreshWarning() {
+        warning.setVisible(settings.hasWriteFailure());
+    }
+
+    @Override
+    public void addNotify() {
+        super.addNotify();
+        refreshWarning();
+        monitor.start();
+    }
+
+    @Override
+    public void removeNotify() {
+        monitor.stop();
+        super.removeNotify();
     }
 
     /** The "Running - session name" line under the stats. */
@@ -72,8 +101,9 @@ public final class StatsPanel extends JPanel {
         LocalDate todayDate = LocalDate.now(zone);
         long startOfToday = todayDate.atStartOfDay(zone).toInstant().toEpochMilli();
         long startOfWeek = todayDate.minusDays(6).atStartOfDay(zone).toInstant().toEpochMilli();
-        SessionStats.Totals today = SessionStats.totalsSince(sessions, startOfToday);
-        SessionStats.Totals week = SessionStats.totalsSince(sessions, startOfWeek);
+        long tomorrow = todayDate.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+        SessionStats.Totals today = SessionStats.totalsBetween(sessions, startOfToday, tomorrow);
+        SessionStats.Totals week = SessionStats.totalsBetween(sessions, startOfWeek, tomorrow);
         SessionStats.Totals allTime = SessionStats.totalsSince(sessions, 0L);
         double[] daily = SessionStats.dailyDistanceKm(sessions, todayDate, zone, 14);
         dailyChart.setData(daily);
@@ -96,7 +126,16 @@ public final class StatsPanel extends JPanel {
         heatmap.setVisible(visibleWalkingDays >= 5);
 
         int streak = SessionStats.streakDays(sessions, todayDate, zone, settings.getStreakRestDaysPerWeek());
-        String streakText = streak > 1 ? SEPARATOR + TreadmillBundle.message("stats.streak", streak) : "";
+        int milestone = SessionStats.nextMilestone(streak);
+        boolean reached = streak > 0 && SessionStats.nextMilestone(streak - 1) == streak;
+        String streakText = streak > 0 ? SEPARATOR + TreadmillBundle.message(
+                reached ? "stats.milestone" : "stats.progress", streak, milestone) : "";
+        SessionStats.Totals calendarWeek = SessionStats.totalsBetween(sessions,
+                todayDate.with(DayOfWeek.MONDAY).atStartOfDay(zone).toInstant().toEpochMilli(), tomorrow);
+        SessionStats.Totals month = SessionStats.totalsBetween(sessions,
+                todayDate.withDayOfMonth(1).atStartOfDay(zone).toInstant().toEpochMilli(), tomorrow);
+        calendar.setText(twoLines(summary("stats.calendarWeek", calendarWeek, currentUnits),
+                summary("stats.month", month, currentUnits)));
         // Late in the day with no walking yet, a live streak is one quiet
         // evening away from resetting - worth a nudge.
         int riskHour = settings.getStreakRiskHour();
@@ -118,9 +157,7 @@ public final class StatsPanel extends JPanel {
         if (weeklyType == GoalType.NONE || settings.getWeeklyGoalValue() <= 0) {
             weeklyGoal.setVisible(false);
         } else {
-            long startOfCalendarWeek = todayDate.with(DayOfWeek.MONDAY)
-                    .atStartOfDay(zone).toInstant().toEpochMilli();
-            SessionStats.Totals thisWeek = SessionStats.totalsSince(sessions, startOfCalendarWeek);
+            SessionStats.Totals thisWeek = calendarWeek;
             // "(Mon-Sun)" because the stats line's "7 days" is a rolling window;
             // labeling the difference beats leaving readers to guess.
             applyGoalProgress(weeklyGoal, TreadmillBundle.message("panel.goal.weekly"),
@@ -150,6 +187,11 @@ public final class StatsPanel extends JPanel {
 
     private static String nonBreaking(String text) {
         return StringUtil.escapeXmlEntities(text).replace(" ", "&nbsp;");
+    }
+
+    private static String summary(String key, SessionStats.Totals totals, UnitSystem units) {
+        return TreadmillBundle.message(key, distance(totals, units), units.distanceUnit(),
+                totals.steps, totals.elapsedSeconds / 60, kcal(totals));
     }
 
     private static String distance(SessionStats.Totals totals, UnitSystem units) {

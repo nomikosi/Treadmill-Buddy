@@ -80,6 +80,24 @@ You can edit everything later from `Settings | Tools | Treadmill Buddy`; switchi
 - The daily goal is `None` by default. Pick steps, distance, or calories and a value; the tool window then shows a progress bar for today, and you get a one-time notification each day you reach the goal.
 - Only data that actually feeds the calorie models is collected — weight and height.
 
+## Templates and interval sequences
+
+Choose **Templates** to save the current configuration under a name. From a saved template's menu you can add it to favorites, remove it, or load a fresh workout. Loading saves the current walk first. Favorites appear at the top. Templates contain no recorded activity.
+
+In interval mode the walk and break fields define the first pair. For example, set those to 20 and 5 and enter `15/3, 10/2` under **Extra pairs**. You will walk for 20 minutes, rest for 5, walk for 15, rest for 3, walk for 10 and rest for 2. The whole sequence repeats. Each block accepts 1–720 whole minutes. Editing the sequence while paused starts the first pair again and keeps your recorded totals.
+
+**Ctrl+Alt+Shift+=** and **Ctrl+Alt+Shift+-** change the current workout speed by 0.1 km/h or mph. You can reassign these actions under **Settings | Keymap**. The completion and interval sounds have separate switches under **Settings | Tools | Treadmill Buddy**.
+
+The calendar summaries show distance, steps, walking minutes and calories since Monday and since the first day of this month. The separate seven-day total rolls forward each day. The streak display celebrates 3, 7, 14, 30, 60, 100, 180 and 365 walking days and each year thereafter.
+
+## History recovery
+
+The history toolbar's **Restore History Backup** action previews previous versions in `~/.treadmill-buddy/sessions.json.backups/`. It recovers missing walks by ID. Existing walks keep their current values. CSV and JSON imports also show a preview with new, duplicate and skipped counts.
+
+By default, the plugin keeps the previous three valid file versions. Each successful replacement can rotate a backup, including a 30-second autosave. Choose 1–10 versions in Settings, or choose 0 to stop creating backups. Disabling backups leaves existing files in place. For long-term retention, export JSON separately. Empty files and JSON `null` are treated as damaged history. An explicit `[]` represents an intentionally empty history.
+
+If a write fails or the shared file stays locked, the tool window displays an unsaved-history warning until a retry succeeds.
+
 ## Workout Behavior
 
 - Changing treadmill speed or incline during a workout updates future distance, calorie, and countdown estimates.

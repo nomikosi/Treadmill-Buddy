@@ -68,6 +68,24 @@ class WorkoutFeedbackTest {
     }
 
     @Test
+    void milestoneIsAnnouncedOnceEvenAfterResuming() {
+        for (int i = 1; i <= 2; i++) {
+            SessionData previous = walk("day" + i);
+            previous.elapsedSeconds = 600;
+            previous.distanceKm = 1;
+            previous.createdMillis -= i * 86_400_000L;
+            settings.saveSession(previous);
+        }
+        engine.startSession(walk("today"));
+        walkFor(5);
+        engine.pause();
+        engine.resume();
+        walkFor(5);
+        engine.pause();
+        assertEquals(1, announced.stream().filter("streak 3"::equals).count());
+    }
+
+    @Test
     void theDailyGoalIsCelebratedOncePerDay() {
         settings.setDailyGoalType(GoalType.STEPS);
         settings.setDailyGoalValue(50);
@@ -205,6 +223,11 @@ class WorkoutFeedbackTest {
             if (records.daySteps) {
                 announced.add("record steps");
             }
+        }
+
+        @Override
+        public void streakMilestone(int days) {
+            announced.add("streak " + days);
         }
 
         @Override

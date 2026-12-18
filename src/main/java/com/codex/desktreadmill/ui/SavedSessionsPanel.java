@@ -169,17 +169,14 @@ public final class SavedSessionsPanel {
                         AllIcons.Actions.Upload, () -> SessionTransfer.exportTcx(project, sessionsList.getSelectedValue()),
                         this::hasSelection))
                 .addExtraAction(transferAction("sessions.import.csv.text", "sessions.import.csv.description",
-                        AllIcons.ToolbarDecorator.Import, () -> {
-                            if (SessionTransfer.importCsv(project, settings) > 0) {
-                                engine.notifySessionsChanged();
-                            }
-                        }))
+                        AllIcons.ToolbarDecorator.Import, () -> SessionTransfer.chooseImport(
+                                project, settings, "csv", engine::notifySessionsChanged)))
                 .addExtraAction(transferAction("sessions.import.json.text", "sessions.import.json.description",
-                        AllIcons.Actions.Download, () -> {
-                            if (SessionTransfer.importJson(project, settings) > 0) {
-                                engine.notifySessionsChanged();
-                            }
-                        }))
+                        AllIcons.Actions.Download, () -> SessionTransfer.chooseImport(
+                                project, settings, "json", engine::notifySessionsChanged)))
+                .addExtraAction(transferAction("sessions.restore.text", "sessions.restore.description",
+                        AllIcons.Actions.Undo, () -> SessionTransfer.restoreBackup(
+                                project, settings, engine::notifySessionsChanged)))
                 .addExtraAction(transferAction("sessions.deleteOld.text", "sessions.deleteOld.description",
                         AllIcons.Vcs.History, this::deleteOldSessions))
                 .addExtraAction(new ShowAllSessionsAction())
@@ -245,12 +242,11 @@ public final class SavedSessionsPanel {
             return;
         }
         WorkoutEngine.Deletion deletion = engine.deleteSessions(List.of(session.id));
-        TreadmillNotifications.withUndo(
+        deletion.result().thenAcceptAsync(saved -> TreadmillNotifications.withUndo(
                 project,
-                TreadmillBundle.message(deletion.persisted() ? "notification.session.deleted"
+                TreadmillBundle.message(saved ? "notification.session.deleted"
                         : "notification.session.deleteFailed", StringUtil.escapeXmlEntities(session.name)),
-                () -> engine.undoDeletion(deletion)
-        );
+                () -> engine.undoDeletion(deletion)), javax.swing.SwingUtilities::invokeLater);
     }
 
     private void deleteOldSessions() {
@@ -288,11 +284,12 @@ public final class SavedSessionsPanel {
             showNothingToDelete(days);
             return;
         }
+        int count = oldIds.size();
         WorkoutEngine.Deletion deletion = engine.deleteSessions(oldIds);
-        TreadmillNotifications.withUndo(project,
-                TreadmillBundle.message(deletion.persisted() ? "notification.sessions.deletedOld"
-                        : "notification.sessions.deleteFailed", oldIds.size(), days),
-                () -> engine.undoDeletion(deletion));
+        deletion.result().thenAcceptAsync(saved -> TreadmillNotifications.withUndo(project,
+                TreadmillBundle.message(saved ? "notification.sessions.deletedOld"
+                        : "notification.sessions.deleteFailed", count, days),
+                () -> engine.undoDeletion(deletion)), javax.swing.SwingUtilities::invokeLater);
     }
 
     private void showNothingToDelete(int days) {

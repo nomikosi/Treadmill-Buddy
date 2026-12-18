@@ -4,6 +4,14 @@ The build renders the section for the version it builds into the plugin's change
 
 ## [Unreleased]
 
+## [1.4.0]
+
+- Recover missing walks from rolling backups and preview CSV and JSON imports before saving.
+- Preserve loaded history after an empty or null file, validate shortcut resumes and keep interval breaks moving at the idle deadline.
+- Save and favorite workout templates, repeat custom interval sequences and adjust speed with keyboard shortcuts.
+- See calendar week and month totals and walking streak milestones. Configure interval and completion sounds independently.
+- Move routine history writes and file transfers off the UI thread, index walks by ID and show a persistent warning while writes are failing.
+
 - The tool window no longer scrolls sideways at common widths. Saved-session rows that don't fit are cut off at the edge and show in full on hover, and the totals and streak line under the heatmap now takes two lines.
 - The walk and break balloons of an interval walk stay up for 10 seconds instead of 2.5, so they are still there when you look up.
 - Speeds drop trailing zeros: the speed breakdown and speed presets read 4.5 km/h instead of 4.50 km/h next to a plain 4 km/h.

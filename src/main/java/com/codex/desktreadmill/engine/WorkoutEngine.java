@@ -12,7 +12,7 @@ import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.components.Service;
 import org.jetbrains.annotations.Nullable;
 
-import javax.swing.SwingUtilities;
+
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -52,6 +52,9 @@ public final class WorkoutEngine implements Disposable {
     private static final long SUSPEND_GAP_MILLIS = 60_000L;
 
     private final TreadmillSettings settings;
+    private final SessionPersistenceCoordinator persistence;
+    private SessionData activityOwner;
+    private DailyActivity activeDay;
     private final LongSupplier clock;
     private final WorkoutFeedback feedback;
     private final GoalTracker goals;
@@ -92,6 +95,7 @@ public final class WorkoutEngine implements Disposable {
 
     WorkoutEngine(TreadmillSettings settings, LongSupplier clock, WorkoutFeedback feedback) {
         this.settings = settings;
+        persistence = new SessionPersistenceCoordinator(settings);
         this.clock = clock;
         this.feedback = feedback;
         long now = clock.getAsLong();
@@ -159,6 +163,7 @@ public final class WorkoutEngine implements Disposable {
     }
 
     public void startSession(SessionData newSession) {
+        if (!validForStart(newSession)) return;
         retireCurrentSession();
         session = newSession;
         knownToStore = false;
@@ -174,7 +179,21 @@ public final class WorkoutEngine implements Disposable {
         if (session == null || session.completed) {
             return;
         }
+        if (!validForStart(session)) return;
+        WorkoutMath.recalcRemaining(session, settings.getProfile());
+        if (SessionMode.fromId(session.modeId).isCountdown() && session.remainingSeconds == 0) {
+            completeSession();
+            return;
+        }
         beginRunning();
+    }
+
+    private boolean validForStart(SessionData candidate) {
+        if (SessionLifecycle.canRun(candidate, settings.getProfile())) return true;
+        autoPaused = false;
+        statusNote = TreadmillBundle.message("status.invalidWorkout");
+        notifyStateChanged();
+        return false;
     }
 
     public void pause() {
@@ -227,6 +246,8 @@ public final class WorkoutEngine implements Disposable {
     private void discardSession() {
         stopClock();
         session = null;
+        activityOwner = null;
+        activeDay = null;
         dirty = false;
         knownToStore = false;
         pausedEditBaseline = null;
@@ -314,7 +335,8 @@ public final class WorkoutEngine implements Disposable {
         }
     }
 
-    public record Deletion(List<SessionData> sessions, String lastSessionId, boolean persisted) {
+    public record Deletion(List<SessionData> sessions, String lastSessionId, CompletableFuture<Boolean> result) {
+        public boolean persisted() { return result.getNow(false); }
     }
 
     /** Captures Undo data and discards the clock before deleting from storage. */
@@ -334,13 +356,13 @@ public final class WorkoutEngine implements Disposable {
         if (session != null && ids.contains(session.id)) {
             discardSession();
         }
-        boolean persisted = settings.deleteSessions(ids);
+        var persisted = settings.deleteSessionsLater(ids);
         notifySessionsChanged();
         return new Deletion(List.copyOf(deleted), lastId, persisted);
     }
 
     public boolean undoDeletion(Deletion deletion) {
-        boolean persisted = settings.saveSessions(deletion.sessions());
+        var persisted = settings.restoreLater(deletion.sessions());
         // Only a marker that pointed at a restored walk comes back. Any other
         // blank marker was cleared on purpose (New) after the deletion.
         String lastId = deletion.lastSessionId();
@@ -348,7 +370,7 @@ public final class WorkoutEngine implements Disposable {
             settings.restoreLastSessionId(lastId);
         }
         notifySessionsChanged();
-        return persisted;
+        return persisted.getNow(false);
     }
 
     /**
@@ -363,7 +385,7 @@ public final class WorkoutEngine implements Disposable {
             stopClock();
             lastWalkMillis = clock.getAsLong();
         }
-        boolean persisted = settings.restoreSession(previous);
+        settings.restoreLater(List.of(previous));
         // The pre-reset walk already had its longest-session balloon.
         if (previous.id.equals(resetRecordGuardId) && settings.getLastSessionRecordId().isEmpty()) {
             settings.setLastSessionRecordId(previous.id);
@@ -372,7 +394,7 @@ public final class WorkoutEngine implements Disposable {
         if (onClock) {
             session = previous.copy();
             knownToStore = true;
-            dirty = !persisted;
+            dirty = false;
             pausedEditBaseline = null;
             notifyStateChanged();
         }
@@ -385,7 +407,8 @@ public final class WorkoutEngine implements Disposable {
         }
         stopClock();
         pausedEditBaseline = null;
-        session.resetProgress();
+        SessionLifecycle.resetProgress(session, settings.getProfile());
+        activeDay = null;
         // Reset restarts the walk under the same id, so let it earn the
         // longest-session record again instead of staying suppressed forever.
         resetRecordGuardId = null;
@@ -393,7 +416,6 @@ public final class WorkoutEngine implements Disposable {
             settings.setLastSessionRecordId("");
             resetRecordGuardId = session.id;
         }
-        WorkoutMath.recalcRemaining(session, settings.getProfile());
         persist();
         notifyStateChanged();
     }
@@ -401,7 +423,7 @@ public final class WorkoutEngine implements Disposable {
     public void setSpeed(double speedKmh) {
         // NaN slips through range checks (every comparison is false) and would
         // poison distance and calories; guard the engine, not just the fields.
-        if (session == null || session.completed || !Double.isFinite(speedKmh)) {
+        if (session == null || session.completed || !Double.isFinite(speedKmh) || speedKmh <= 0 || speedKmh > 25) {
             return;
         }
         if (Math.abs(session.speedKmh - speedKmh) < 0.001) {
@@ -419,7 +441,7 @@ public final class WorkoutEngine implements Disposable {
     }
 
     public void setIncline(double inclinePercent) {
-        if (session == null || session.completed || !Double.isFinite(inclinePercent)) {
+        if (session == null || session.completed || !Double.isFinite(inclinePercent) || inclinePercent < 0 || inclinePercent > 30) {
             return;
         }
         if (Math.abs(session.inclinePercent - inclinePercent) < 0.001) {
@@ -504,15 +526,19 @@ public final class WorkoutEngine implements Disposable {
         }
     }
 
-    /** Returns whether the session reached disk; on false it stays in memory and is retried later. */
-    public boolean persistNow() {
+    /** Synchronous entry point for non-UI callers. UI actions must use saveAsync. */
+    boolean persistNow() {
+        return saveAsync().join();
+    }
+
+    public CompletableFuture<Boolean> saveAsync() {
         tick();
         boolean hadSession = session != null;
         reloadSessions();
         if (hadSession && session == null) {
-            return false; // A confirmed external deletion is not a successful save.
+            return CompletableFuture.completedFuture(false); // A confirmed external deletion is not a successful save.
         }
-        boolean persisted = persist();
+        var persisted = persist();
         notifyStateChanged();
         return persisted;
     }
@@ -578,10 +604,15 @@ public final class WorkoutEngine implements Disposable {
         boolean idle = now >= idleDeadline;
         long creditUntil = idle ? Math.max(previousTick, idleDeadline) : now;
         long secondsAdvanced = advance(creditUntil - previousTick, creditUntil, now);
+        // A delayed tick may straddle both the idle deadline and the start
+        // of a break. Keep counting the remainder of that break.
+        if (running && idle && creditUntil < now && idleDeadline() == Long.MAX_VALUE) {
+            secondsAdvanced += advance(now - creditUntil, now, now);
+        }
         if (!running) {
             return; // A countdown completed inside the advance; completeSession did the rest.
         }
-        if (idle) {
+        if (idle && now >= idleDeadline()) {
             pauseInternal(true, TreadmillBundle.message("status.autoPaused.idle", settings.getAutoPauseMinutes()));
             return;
         }
@@ -589,7 +620,7 @@ public final class WorkoutEngine implements Disposable {
             return;
         }
         if (now - lastPersistMillis >= PERSIST_INTERVAL_MILLIS) {
-            persistInBackground();
+            persist();
         }
         notifyStateChanged();
     }
@@ -653,12 +684,15 @@ public final class WorkoutEngine implements Disposable {
         ZoneId zone = ZoneId.systemDefault();
         long dateMillis = Instant.ofEpochMilli(atMillis).atZone(zone).toLocalDate()
                 .atStartOfDay(zone).toInstant().toEpochMilli();
-        DailyActivity day = session.activityDays.stream().filter(value -> value.dateMillis == dateMillis)
+        DailyActivity day = activityOwner == session && activeDay != null && activeDay.dateMillis == dateMillis
+                ? activeDay : session.activityDays.stream().filter(value -> value.dateMillis == dateMillis)
                 .findFirst().orElse(null);
         if (day == null) {
             day = new DailyActivity(dateMillis, 0L, 0.0, 0L, 0.0);
             session.activityDays.add(day);
         }
+        activityOwner = session;
+        activeDay = day;
         day.elapsedSeconds++;
         day.distanceKm += km;
         day.steps += steps;
@@ -666,10 +700,10 @@ public final class WorkoutEngine implements Disposable {
     }
 
     private void announceIntervalPhase() {
-        persistInBackground();
+        persist();
         boolean walking = session.intervalWalking;
         feedback.intervalBlockStarted(walking,
-                (walking ? session.intervalWalkSeconds : session.intervalBreakSeconds) / 60L);
+                IntervalController.duration(session) / 60L);
     }
 
     private void completeSession() {
@@ -730,58 +764,30 @@ public final class WorkoutEngine implements Disposable {
         resume();
     }
 
-    private boolean persist() {
+    private CompletableFuture<Boolean> persist() {
         if (!running && pausedEditBaseline != null) {
             reloadSessions();
-            if (session == null) {
-                return false;
-            }
+            if (session == null) return CompletableFuture.completedFuture(false);
         }
-        if (session == null) {
-            return true;
-        }
-        boolean persisted = settings.saveSession(session);
-        // Once queued in the store, a failed write must retain the complete pending snapshot.
-        pausedEditBaseline = null;
-        knownToStore = true;
-        // A failed write leaves the session dirty, so shutdown and the next
-        // transition try again instead of believing it is safe on disk.
-        dirty = !persisted;
-        lastPersistMillis = clock.getAsLong();
-        afterPersist();
-        return persisted;
-    }
-
-    /**
-     * The 30-second autosave and interval switches, which recur all walk long:
-     * the history holds the walk as soon as this returns, and the file is
-     * written on the store's thread instead of the EDT. The store owns the
-     * write from here, retries included, so the session is no longer dirty.
-     * Listeners hear about it once the write is done - reading the history
-     * earlier would only wait for that write.
-     */
-    private void persistInBackground() {
-        if (session == null) {
-            return;
-        }
-        CompletableFuture<Boolean> written = settings.saveSessionLater(session);
+        if (session == null) return CompletableFuture.completedFuture(true);
         pausedEditBaseline = null;
         knownToStore = true;
         dirty = false;
         lastPersistMillis = clock.getAsLong();
-        if (written.isDone()) {
-            afterPersist();
-        } else {
-            written.whenComplete((persisted, error) -> SwingUtilities.invokeLater(this::afterPersist));
-        }
+        // Listeners registered later already loaded the in-memory snapshot.
+        // An earlier write must not announce their next save prematurely.
+        var observers = List.copyOf(listeners);
+        return persistence.save(session, () -> afterPersist(observers));
     }
 
-    private void afterPersist() {
+    private void afterPersist(List<Listener> observers) {
         if (disposed) {
             return;
         }
-        for (Listener listener : listeners) {
-            listener.sessionsPersisted();
+        for (Listener listener : observers) {
+            if (listeners.contains(listener)) {
+                listener.sessionsPersisted();
+            }
         }
         goals.check(settings::getSessions, clock.getAsLong());
     }

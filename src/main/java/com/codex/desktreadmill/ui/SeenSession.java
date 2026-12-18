@@ -25,6 +25,7 @@ final class SeenSession {
     private double targetFatKg;
     private long walkSeconds;
     private long breakSeconds;
+    private String sequence = "";
 
     /** Remembers every field, as after the panel has shown all of them. */
     void remember(SessionData session) {
@@ -37,6 +38,7 @@ final class SeenSession {
         targetFatKg = session.targetFatKg;
         walkSeconds = session.intervalWalkSeconds;
         breakSeconds = session.intervalBreakSeconds;
+        sequence = session.extraIntervals;
     }
 
     /** Forgets the session that left the clock; true when there was one. */
@@ -72,7 +74,8 @@ final class SeenSession {
         if (session.targetFatKg != targetFatKg) {
             changed.add(Field.FAT_TARGET);
         }
-        if (session.intervalWalkSeconds != walkSeconds || session.intervalBreakSeconds != breakSeconds) {
+        if (session.intervalWalkSeconds != walkSeconds || session.intervalBreakSeconds != breakSeconds
+                || !session.extraIntervals.equals(sequence)) {
             changed.add(Field.INTERVALS);
         }
         remember(session);

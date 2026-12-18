@@ -35,8 +35,18 @@ public final class RecordTracker {
         }
         ZoneId zone = ZoneId.systemDefault();
         LocalDate today = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate();
+        List<SessionData> history = settings.getSessions();
+        if (settings.getLastMilestoneDay() != today.toEpochDay()
+                && session.activityDays.stream().anyMatch(day -> day.distanceKm > 0
+                && Instant.ofEpochMilli(day.dateMillis).atZone(zone).toLocalDate().equals(today))) {
+            int streak = SessionStats.streakDays(history, today, zone, settings.getStreakRestDaysPerWeek());
+            if (streak > 0 && SessionStats.nextMilestone(streak - 1) == streak) {
+                settings.setLastMilestoneDay(today.toEpochDay());
+                feedback.streakMilestone(streak);
+            }
+        }
         BrokenRecords broken = brokenRecords(
-                settings.getSessions(), session, today, zone,
+                history, session, today, zone,
                 settings.getLastSessionRecordId(),
                 settings.getLastDistanceRecordDay(),
                 settings.getLastStepsRecordDay());

@@ -420,4 +420,80 @@ class SessionStoreTest {
         assertEquals("MARATHON", read.modeId);
         assertTrue(read.segments.isEmpty());
     }
+
+    @Test
+    void emptyOrNullHistoryPreservesMemoryAndIsQuarantined() throws IOException {
+        for (String invalid : List.of("", "   ", "null")) {
+            Path dir = Files.createTempDirectory(tempDir, "truncated");
+            Path file = dir.resolve("sessions.json");
+            try (SessionStore store = new SessionStore(file)) {
+                assertTrue(store.saveSession(session("a", "One")));
+                Files.writeString(file, invalid);
+                assertTrue(store.reload());
+                assertNotNull(store.findSession("a"));
+                assertTrue(store.saveSession(session("b", "Two")));
+                try (var files = Files.list(dir)) {
+                    Path aside = files.filter(path -> path.getFileName().toString().startsWith("sessions.json.corrupt-"))
+                            .findFirst().orElseThrow();
+                    assertEquals(invalid, Files.readString(aside));
+                }
+                assertEquals(2, new SessionStore(file).getSessions().size());
+                Files.writeString(file, "[]");
+                assertTrue(store.reload());
+                assertTrue(store.getSessions().isEmpty());
+            }
+        }
+    }
+
+    @Test
+    void backupsArePreviousVersionsWithBoundedRetention() throws IOException {
+        Path file = tempDir.resolve("sessions.json");
+        try (SessionStore store = new SessionStore(file)) {
+            store.setBackupCount(2);
+            for (int i = 0; i < 5; i++) assertTrue(store.saveSession(session("a", "v" + i)));
+            try (var paths = Files.list(store.backupDirectory())) {
+                assertEquals(List.of("v2", "v3"), paths.map(path -> new SessionStore(path).findSession("a").name)
+                        .sorted().toList());
+            }
+            store.setBackupCount(0);
+            assertTrue(store.saveSession(session("a", "last")));
+            try (var paths = Files.list(store.backupDirectory())) {
+                assertEquals(2, paths.count());
+            }
+        }
+    }
+
+    @Test
+    void asyncDeleteAndRestoreAreVisibleBeforeWriterRuns() throws Exception {
+        var executor = new java.util.concurrent.ScheduledThreadPoolExecutor(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        executor.submit(() -> { release.await(); return null; });
+        try (SessionStore store = new SessionStore(tempDir.resolve("sessions.json"), executor)) {
+            var save = store.saveSessionsLater(List.of(session("a", "walk"), session("b", "walk")));
+            assertNotNull(store.findSession("a"));
+            var delete = store.deleteSessionsLater(List.of("a"));
+            assertNull(store.findSession("a"));
+            assertFalse(delete.isDone());
+            release.countDown();
+            assertTrue(delete.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(save.join());
+            assertEquals(1, new SessionStore(tempDir.resolve("sessions.json")).getSessions().size());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void importDoesNotReplaceNewerProgressSavedAfterPreview() {
+        Path file = tempDir.resolve("sessions.json");
+        try (SessionStore preview = new SessionStore(file); SessionStore other = new SessionStore(file)) {
+            assertTrue(preview.getSessions().isEmpty());
+            assertTrue(other.saveSession(session("a", "newer")));
+            assertTrue(preview.importMissing(List.of(session("a", "older"), session("b", "missing"))).join());
+            assertEquals("newer", preview.findSession("a").name);
+            assertEquals("missing", preview.findSession("b").name);
+            other.reload();
+            assertEquals("newer", other.findSession("a").name);
+        }
+    }
 }

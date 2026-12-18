@@ -100,8 +100,24 @@ public final class SessionStore implements AutoCloseable {
 
     // Everything below is guarded by the object monitor.
     /** The stored copies are never modified in place, so a shallow copy of this list is a snapshot. */
-    private final List<SessionData> sessions = new ArrayList<>();
+    private final Map<String, SessionData> sessions = new LinkedHashMap<>();
+    private volatile int backupCount = 3;
+    private volatile boolean writeFailed;
+
+    public boolean hasWriteFailure() {
+        return writeFailed;
+    }
+
+    public void setBackupCount(int count) {
+        backupCount = Math.clamp(count, 0, 10);
+    }
+
+    public Path backupDirectory() {
+        return file.resolveSibling(file.getFileName() + ".backups");
+    }
     /** Ids saved here that no successful write has carried to disk yet, with the change that staged them. */
+    // A restore may race another IDE between preview and the locked disk read.
+    private final Set<String> insertOnly = new HashSet<>();
     private final Map<String, Long> dirtyIds = new HashMap<>();
     /** Ids deleted here that no successful write has removed from disk yet, with the deleting change. */
     private final Map<String, Long> deletedIds = new HashMap<>();
@@ -161,7 +177,7 @@ public final class SessionStore implements AutoCloseable {
     public synchronized List<SessionData> getSessions() {
         ensureLoaded();
         List<SessionData> copies = new ArrayList<>();
-        for (SessionData session : sessions) {
+        for (SessionData session : sessions.values()) {
             copies.add(session.copy());
         }
         return copies;
@@ -169,12 +185,8 @@ public final class SessionStore implements AutoCloseable {
 
     public synchronized @Nullable SessionData findSession(String id) {
         ensureLoaded();
-        for (SessionData session : sessions) {
-            if (id.equals(session.id)) {
-                return session.copy();
-            }
-        }
-        return null;
+        SessionData found = sessions.get(id);
+        return found == null ? null : found.copy();
     }
 
     /** Returns whether the session reached disk; on false it is kept in memory and retried with the next write. */
@@ -195,21 +207,77 @@ public final class SessionStore implements AutoCloseable {
      */
     public CompletableFuture<Boolean> saveSessionLater(SessionData session) {
         synchronized (this) {
-            ensureLoaded();
-            long change = putInMemory(session);
             if (retryExecutor != null && !closed) {
-                if (pendingWrite != null && pendingWrite.getDelay(TimeUnit.MILLISECONDS) > 0) {
-                    return CompletableFuture.completedFuture(false);
-                }
-                CompletableFuture<Boolean> result = new CompletableFuture<>();
-                pendingResults.add(new PendingResult(change, result));
-                if (pendingWrite == null) {
-                    scheduleWrite(0L);
-                }
-                return result;
+                ensureLoaded();
+                return enqueue(putInMemory(session));
             }
         }
+        return CompletableFuture.completedFuture(saveSession(session));
+    }
+
+    private void stageDeletion(Collection<String> ids) {
+        ensureLoaded();
+        long change = ++changeCount;
+        for (String id : ids) {
+            insertOnly.remove(id);
+            sessions.remove(id);
+            dirtyIds.remove(id);
+            deletedIds.put(id, change);
+        }
+    }
+
+    // Only the executor path is used by the IDE. Synchronous stores release
+    // the monitor before writing so readers can keep using the snapshot.
+    private CompletableFuture<Boolean> enqueue(long change) {
+        if (pendingWrite != null && pendingWrite.getDelay(TimeUnit.MILLISECONDS) > 0) {
+            return CompletableFuture.completedFuture(false);
+        }
+        CompletableFuture<Boolean> result = new CompletableFuture<>();
+        pendingResults.add(new PendingResult(change, result));
+        if (pendingWrite == null) {
+            scheduleWrite(0L);
+        }
+        return result;
+    }
+
+    /** Stage only missing IDs. Recheck under the process lock before committing. */
+    public CompletableFuture<Boolean> importMissing(List<SessionData> rows) {
+        synchronized (this) {
+            ensureLoaded();
+            long before = changeCount;
+            for (SessionData row : rows) {
+                if (!sessions.containsKey(row.id)) {
+                    putInMemory(row);
+                    insertOnly.add(row.id);
+                }
+            }
+            if (changeCount == before) return CompletableFuture.completedFuture(true);
+            if (retryExecutor != null && !closed) return enqueue(changeCount);
+        }
         return CompletableFuture.completedFuture(write(0L));
+    }
+
+    public CompletableFuture<Boolean> saveSessionsLater(List<SessionData> rows) {
+        if (rows.isEmpty()) return CompletableFuture.completedFuture(true);
+        synchronized (this) {
+            if (retryExecutor != null && !closed) {
+                ensureLoaded();
+                rows.forEach(this::putInMemory);
+                return enqueue(changeCount);
+            }
+        }
+        return CompletableFuture.completedFuture(saveSessions(rows));
+    }
+
+    public CompletableFuture<Boolean> deleteSessionsLater(Collection<String> ids) {
+        if (ids.isEmpty()) return CompletableFuture.completedFuture(true);
+        synchronized (this) {
+            if (retryExecutor != null && !closed) {
+                stageDeletion(ids);
+                return enqueue(changeCount);
+            }
+        }
+        return CompletableFuture.completedFuture(deleteSessions(ids));
     }
 
     /**
@@ -235,14 +303,10 @@ public final class SessionStore implements AutoCloseable {
         // past the UI would otherwise make Gson refuse every write from now on.
         SessionData copy = session.copy().sanitize();
         long change = ++changeCount;
+        insertOnly.remove(copy.id);
         deletedIds.remove(copy.id);
         dirtyIds.put(copy.id, change);
-        int index = indexOf(copy.id);
-        if (index >= 0) {
-            sessions.set(index, copy);
-        } else {
-            sessions.add(copy);
-        }
+        sessions.put(copy.id, copy);
         return change;
     }
 
@@ -256,13 +320,7 @@ public final class SessionStore implements AutoCloseable {
             return true;
         }
         synchronized (this) {
-            ensureLoaded();
-            sessions.removeIf(session -> ids.contains(session.id));
-            long change = ++changeCount;
-            for (String id : ids) {
-                dirtyIds.remove(id);
-                deletedIds.put(id, change);
-            }
+            stageDeletion(ids);
         }
         return write(0L);
     }
@@ -315,22 +373,13 @@ public final class SessionStore implements AutoCloseable {
                 if (session.id == null || session.id.isBlank()) {
                     continue;
                 }
-                if (indexOf(session.id) < 0) {
+                if (!sessions.containsKey(session.id)) {
                     putInMemory(session);
                 }
                 pending |= dirtyIds.containsKey(session.id);
             }
         }
         return !pending || write(0L);
-    }
-
-    private int indexOf(String id) {
-        for (int i = 0; i < sessions.size(); i++) {
-            if (sessions.get(i).id.equals(id)) {
-                return i;
-            }
-        }
-        return -1;
     }
 
     /** First access reads the file; the only disk read done while holding the monitor. */
@@ -344,7 +393,7 @@ public final class SessionStore implements AutoCloseable {
         lastSyncedSize = read.size();
         diskCorrupt = read.corrupt();
         if (read.sessions() != null) {
-            sessions.addAll(read.sessions());
+            read.sessions().forEach(row -> sessions.put(row.id, row));
         }
     }
 
@@ -371,14 +420,9 @@ public final class SessionStore implements AutoCloseable {
             if (deletedIds.containsKey(session.id) || dirtyIds.containsKey(session.id)) {
                 continue;
             }
-            int index = indexOf(session.id);
-            if (index >= 0) {
-                sessions.set(index, session);
-            } else {
-                sessions.add(session);
-            }
+            sessions.put(session.id, session);
         }
-        sessions.removeIf(session -> !diskIds.contains(session.id) && !dirtyIds.containsKey(session.id));
+        sessions.keySet().removeIf(id -> !diskIds.contains(id) && !dirtyIds.containsKey(id));
     }
 
     /** True when the file on disk differs from the state this store last read or wrote. */
@@ -414,7 +458,7 @@ public final class SessionStore implements AutoCloseable {
         try {
             List<SessionData> read = gson.fromJson(Files.readString(file), SESSION_LIST);
             if (read == null) {
-                return new DiskRead(time, size, List.of(), false);
+                return new DiskRead(time, size, null, true);
             }
             Map<String, SessionData> byId = new LinkedHashMap<>();
             for (SessionData session : read) {
@@ -466,9 +510,14 @@ public final class SessionStore implements AutoCloseable {
                 long writtenChange;
                 boolean corrupt;
                 synchronized (this) {
+                    if (read.sessions() != null && !insertOnly.isEmpty()) {
+                        for (SessionData row : read.sessions()) {
+                            if (insertOnly.remove(row.id)) dirtyIds.remove(row.id);
+                        }
+                    }
                     applyDiskRead(read);
                     corrupt = diskCorrupt;
-                    snapshot = new ArrayList<>(sessions);
+                    snapshot = new ArrayList<>(sessions.values());
                     writtenDirty = new HashMap<>(dirtyIds);
                     writtenDeleted = new HashMap<>(deletedIds);
                     writtenChange = changeCount;
@@ -476,10 +525,13 @@ public final class SessionStore implements AutoCloseable {
                 if (corrupt) {
                     preserveCorruptFile();
                 }
+                if (!corrupt && read.sessions() != null) {
+                    backupPrevious();
+                }
                 Path temp = stagingFile();
                 try {
                     Files.writeString(temp, gson.toJson(snapshot));
-                    moveIntoPlace(temp);
+                    moveIntoPlace(temp, file);
                 } finally {
                     discardQuietly(temp);
                 }
@@ -490,9 +542,12 @@ public final class SessionStore implements AutoCloseable {
                     lastSyncedSize = writtenSize;
                     // Only what this write carried is on disk now; a change
                     // staged while it ran keeps its newer number and stays pending.
-                    writtenDirty.forEach(dirtyIds::remove);
+                    writtenDirty.forEach((id, change) -> {
+                        if (dirtyIds.remove(id, change)) insertOnly.remove(id);
+                    });
                     writtenDeleted.forEach(deletedIds::remove);
                     diskCorrupt = false;
+                    writeFailed = false;
                     syncRevision++;
                     retryDelayMillis = RETRY_DELAY_MILLIS;
                     consecutiveLockFailures = 0;
@@ -517,6 +572,7 @@ public final class SessionStore implements AutoCloseable {
                 carried = takeResultsUpTo(Long.MAX_VALUE);
             }
             if (warn) {
+                writeFailed = true;
                 reportFailure(WriteFailure.LOCK_BUSY);
             }
             complete(carried, false);
@@ -531,6 +587,7 @@ public final class SessionStore implements AutoCloseable {
                 scheduleRetry();
                 carried = takeResultsUpTo(Long.MAX_VALUE);
             }
+            writeFailed = true;
             reportFailure(WriteFailure.IO_ERROR);
             complete(carried, false);
             return false;
@@ -754,7 +811,8 @@ public final class SessionStore implements AutoCloseable {
      */
     private void preserveCorruptFile() throws IOException {
         Path aside = file.resolveSibling(file.getFileName() + ".corrupt-" + LocalDateTime.now().format(CORRUPT_SUFFIX));
-        Files.move(file, aside, StandardCopyOption.REPLACE_EXISTING);
+        if (Files.exists(aside)) aside = aside.resolveSibling(aside.getFileName() + "-" + java.util.UUID.randomUUID());
+        Files.move(file, aside);
         LOG.warn("Moved unreadable history " + file + " to " + aside);
     }
 
@@ -768,7 +826,33 @@ public final class SessionStore implements AutoCloseable {
                 + ProcessHandle.current().pid() + "-" + Long.toUnsignedString(System.nanoTime(), 36) + ".tmp");
     }
 
-    private void moveIntoPlace(Path temp) throws IOException {
+    // Called under the shared history lock. Never rotate corrupt bytes into a good backup.
+    private void backupPrevious() throws IOException {
+        int keep = backupCount;
+        if (keep == 0) {
+            return;
+        }
+        Path directory = Files.createDirectories(backupDirectory());
+        Path temp = stagingFile();
+        try {
+            Files.copy(file, temp);
+            Path destination = directory.resolve("history-" + System.currentTimeMillis() + "-"
+                    + java.util.UUID.randomUUID() + ".json");
+            moveIntoPlace(temp, destination);
+            try (var files = Files.list(directory)) {
+                var old = files.filter(p -> p.getFileName().toString().matches("history-[0-9]+-[a-f0-9-]{36}[.]json"))
+                        .filter(p -> !p.equals(destination))
+                        .sorted(java.util.Comparator.reverseOrder()).skip(keep - 1L).toList();
+                for (Path path : old) {
+                    Files.deleteIfExists(path);
+                }
+            }
+        } finally {
+            discardQuietly(temp);
+        }
+    }
+
+    private static void moveIntoPlace(Path temp, Path file) throws IOException {
         try {
             Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException atomicUnsupported) {

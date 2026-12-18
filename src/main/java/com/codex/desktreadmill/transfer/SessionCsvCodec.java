@@ -58,7 +58,7 @@ public final class SessionCsvCodec {
                 "name,mode,algorithm,created,speed_kmh,incline_percent,elapsed_seconds,distance_km,steps,calories,"
                         + "target_calories,target_fat_kg,completed,interval_walk_seconds,interval_break_seconds,"
                         + "interval_walking,interval_phase_seconds,remaining_seconds,target_seconds,id,"
-                        + "timer_remainder_millis,activity_days,step_remainder\n");
+                        + "timer_remainder_millis,activity_days,step_remainder,extra_intervals,interval_index\n");
         for (SessionData session : sessions) {
             // Mode and algorithm are written as their stable ids, not the
             // display labels: a relabelled or translated UI must not change
@@ -96,7 +96,8 @@ public final class SessionCsvCodec {
                     .append(csvField(session.id)).append(',')
                     .append(session.timerRemainderMillis).append(',')
                     .append(csvField(SessionJsonCodec.writeActivityDays(session.activityDays))).append(',')
-                    .append(Double.toString(session.stepRemainder))
+                    .append(Double.toString(session.stepRemainder)).append(',')
+                    .append(csvField(session.extraIntervals)).append(',').append(session.intervalIndex)
                     .append('\n');
         }
         return csv.toString();
@@ -226,6 +227,8 @@ public final class SessionCsvCodec {
                     // so treat it as missing: such rows match by minute and name.
                     case "id" -> session.id = SCIENTIFIC.matcher(value).matches() ? "" : value;
                     case "timer_remainder_millis" -> session.timerRemainderMillis = Long.parseLong(value);
+                    case "extra_intervals" -> session.extraIntervals = value;
+                    case "interval_index" -> session.intervalIndex = Integer.parseInt(value);
                     case "step_remainder" -> session.stepRemainder = decimal(value);
                     case "activity_days" -> session.activityDays = SessionJsonCodec.readActivityDays(value);
                     default -> {

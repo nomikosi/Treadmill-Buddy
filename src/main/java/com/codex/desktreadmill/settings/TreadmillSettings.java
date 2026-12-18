@@ -96,6 +96,11 @@ public final class TreadmillSettings implements PersistentStateComponent<Treadmi
     @Override
     public void loadState(@NotNull StateData loadedState) {
         XmlSerializerUtil.copyBean(loadedState, state);
+        setBackupCount(state.backupCount);
+        if (state.templates == null) state.templates = new ArrayList<>();
+        state.templates.removeIf(java.util.Objects::isNull);
+        state.templates.forEach(SessionData::sanitize);
+        if (state.favoriteTemplates == null) state.favoriteTemplates = new ArrayList<>();
         if (state.profile == null) {
             state.profile = new UserProfile();
         }
@@ -442,7 +447,69 @@ public final class TreadmillSettings implements PersistentStateComponent<Treadmi
         state.floatingClockAutoShow = autoShow;
     }
 
+    public CompletableFuture<Boolean> deleteSessionsLater(List<String> ids) {
+        if (ids.contains(state.lastSessionId)) state.lastSessionId = "";
+        return sessionStore.deleteSessionsLater(ids);
+    }
+
+    public CompletableFuture<Boolean> importMissing(List<SessionData> rows) {
+        return sessionStore.importMissing(rows);
+    }
+
+    public CompletableFuture<Boolean> restoreLater(List<SessionData> sessions) {
+        return sessionStore.saveSessionsLater(sessions);
+    }
+
+    public boolean hasWriteFailure() { return sessionStore.hasWriteFailure(); }
+    public Path backupDirectory() { return sessionStore.backupDirectory(); }
+    public int getBackupCount() { return state.backupCount; }
+
+    public void setBackupCount(int count) {
+        state.backupCount = Math.clamp(count, 0, 10);
+        sessionStore.setBackupCount(state.backupCount);
+    }
+
+    public boolean isCompletionSound() { return state.completionSound; }
+    public void setCompletionSound(boolean enabled) { state.completionSound = enabled; }
+    public boolean isIntervalSound() { return state.intervalSound; }
+    public void setIntervalSound(boolean enabled) { state.intervalSound = enabled; }
+
+    public List<SessionData> templates() {
+        return state.templates.stream().sorted(Comparator.comparing(row -> !isFavorite(row.name)))
+                .map(SessionData::copy).toList();
+    }
+
+    public void saveTemplate(SessionData source) {
+        SessionData copy = source.copy();
+        copy.resetProgress();
+        copy.id = "";
+        copy.createdMillis = 0;
+        state.templates.removeIf(row -> row.name.equals(copy.name));
+        state.templates.add(copy);
+    }
+
+    public void removeTemplate(String name) {
+        state.templates.removeIf(row -> row.name.equals(name));
+        state.favoriteTemplates.remove(name);
+    }
+
+    public long getLastMilestoneDay() { return state.lastMilestoneDay; }
+    public void setLastMilestoneDay(long day) { state.lastMilestoneDay = day; }
+
+    public boolean isFavorite(String name) {
+        return state.favoriteTemplates.contains(name);
+    }
+
+    public void toggleFavorite(String name) {
+        if (!state.favoriteTemplates.remove(name)) state.favoriteTemplates.add(name);
+    }
+
     public static class StateData {
+        public List<String> favoriteTemplates = new ArrayList<>();
+        public List<SessionData> templates = new ArrayList<>();
+        public int backupCount = 3;
+        public boolean completionSound = true;
+        public boolean intervalSound = true;
         public UserProfile profile = new UserProfile();
         public String selectedAlgorithmId = CalorieAlgorithm.ACSM_FLAT.name();
         /** Legacy storage; sessions now live in the shared home-directory store. */
@@ -465,6 +532,7 @@ public final class TreadmillSettings implements PersistentStateComponent<Treadmi
         public int streakRestDaysPerWeek = 0;
         public int streakRiskHour = 17;
         public String lastSessionRecordId = "";
+        public long lastMilestoneDay = Long.MIN_VALUE;
         public long lastDistanceRecordDay = 0L;
         public long lastStepsRecordDay = 0L;
     }

@@ -8,13 +8,18 @@ import com.codex.desktreadmill.model.UserProfile;
 /** Parsed workout configuration shared by form validation, previews, Start, and Resume. */
 public record WorkoutInputs(SessionMode mode, CalorieAlgorithm algorithm, double speedKmh,
                             double inclinePercent, double targetCalories, double targetFatKg,
-                            double walkMinutes, double breakMinutes) {
-    public enum Field { SPEED, INCLINE, CALORIES, FAT, WALK, BREAK, BURN_RATE, TARGET_LIMIT }
+                            double walkMinutes, double breakMinutes, String extraIntervals) {
+    public WorkoutInputs(SessionMode mode, CalorieAlgorithm algorithm, double speedKmh, double inclinePercent,
+                         double targetCalories, double targetFatKg, double walkMinutes, double breakMinutes) {
+        this(mode, algorithm, speedKmh, inclinePercent, targetCalories, targetFatKg, walkMinutes, breakMinutes, "");
+    }
+
+    public enum Field { SPEED, INCLINE, CALORIES, FAT, WALK, BREAK, SEQUENCE, BURN_RATE, TARGET_LIMIT }
 
     static WorkoutInputs fromSession(SessionData session) {
         return new WorkoutInputs(SessionMode.fromId(session.modeId), CalorieAlgorithm.fromId(session.algorithmId),
                 session.speedKmh, session.inclinePercent, session.targetCalories, session.targetFatKg,
-                session.intervalWalkSeconds / 60.0, session.intervalBreakSeconds / 60.0);
+                session.intervalWalkSeconds / 60.0, session.intervalBreakSeconds / 60.0, session.extraIntervals);
     }
 
     /** Reapplies only deliberate changes to the configuration most recently read from storage. */
@@ -26,7 +31,8 @@ public record WorkoutInputs(SessionMode mode, CalorieAlgorithm algorithm, double
                 targetCalories != baseline.targetCalories ? targetCalories : latest.targetCalories,
                 targetFatKg != baseline.targetFatKg ? targetFatKg : latest.targetFatKg,
                 walkMinutes != baseline.walkMinutes ? walkMinutes : latest.walkMinutes,
-                breakMinutes != baseline.breakMinutes ? breakMinutes : latest.breakMinutes);
+                breakMinutes != baseline.breakMinutes ? breakMinutes : latest.breakMinutes,
+                !extraIntervals.equals(baseline.extraIntervals) ? extraIntervals : latest.extraIntervals);
     }
 
     public boolean valid(Field field, UserProfile profile) {
@@ -37,8 +43,9 @@ public record WorkoutInputs(SessionMode mode, CalorieAlgorithm algorithm, double
             case FAT -> mode != SessionMode.FAT_BURN || positive(targetFatKg) && positive(calorieTarget());
             case WALK -> mode != SessionMode.INTERVAL || validMinutes(walkMinutes);
             case BREAK -> mode != SessionMode.INTERVAL || validMinutes(breakMinutes);
+            case SEQUENCE -> mode != SessionMode.INTERVAL || IntervalController.valid(extraIntervals);
             case BURN_RATE -> positive(burnRate(profile));
-            case TARGET_LIMIT -> mode != SessionMode.FAT_BURN
+            case TARGET_LIMIT -> !mode.isCountdown()
                     || WorkoutMath.secondsForCalories(calorieTarget(), burnRate(profile)) / 86_400L <= 99;
         };
     }
@@ -94,7 +101,10 @@ public record WorkoutInputs(SessionMode mode, CalorieAlgorithm algorithm, double
         if (mode == SessionMode.INTERVAL) {
             long walk = Math.round(walkMinutes * 60);
             long rest = Math.round(breakMinutes * 60);
-            if (session.intervalWalkSeconds != walk || session.intervalBreakSeconds != rest) {
+            if (session.intervalWalkSeconds != walk || session.intervalBreakSeconds != rest
+                    || !session.extraIntervals.equals(extraIntervals)) {
+                session.extraIntervals = extraIntervals;
+                session.intervalIndex = 0;
                 session.intervalWalking = true;
                 session.intervalPhaseSeconds = 0;
                 session.timerRemainderMillis = 0;

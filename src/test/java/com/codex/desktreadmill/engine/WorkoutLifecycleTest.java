@@ -433,4 +433,106 @@ class WorkoutLifecycleTest {
         assertEquals(0.002, SessionStats.totalsSince(settings.getSessions(), midnight).distanceKm, 1e-10);
         assertEquals(4, engine.getSession().elapsedSeconds);
     }
+
+    @Test
+    void invalidShortcutResumeCannotAccumulateNegativeDistance() {
+        SessionData invalid = walk("bad");
+        invalid.speedKmh = -3.6;
+        settings.restoreSession(invalid);
+        engine.loadSession(invalid);
+        engine.resume();
+        now += 1_000;
+        engine.tick();
+        assertFalse(engine.isRunning());
+        assertFalse(engine.getStatusNote().isBlank());
+        assertEquals(0, engine.getSession().distanceKm);
+        engine.setSpeed(3);
+        engine.resume();
+        assertTrue(engine.isRunning());
+    }
+
+    @Test
+    void idleDeadlineAtBreakDoesNotFreezeTheCountdown() {
+        settings.setAutoPauseMinutes(1);
+        var interval = walk("boundary");
+        interval.modeId = SessionMode.INTERVAL.name();
+        interval.intervalWalkSeconds = interval.intervalBreakSeconds = 60;
+        engine.startSession(interval);
+        for (int i = 0; i < 121; i++) {
+            now += 1000;
+            engine.tick();
+            assertTrue(engine.isRunning());
+        }
+        assertEquals(61, interval.elapsedSeconds);
+        assertTrue(interval.intervalWalking);
+    }
+
+    @Test
+    void customPairsSurvivePauseAndWrapBackToFirstWalk() {
+        var interval = walk("sequence");
+        interval.modeId = SessionMode.INTERVAL.name();
+        interval.intervalWalkSeconds = interval.intervalBreakSeconds = 2;
+        interval.extraIntervals = "1/2";
+        engine.startSession(interval);
+        now += 5000;
+        engine.pause();
+        assertEquals(59, WorkoutMath.displaySeconds(interval));
+        engine.resume();
+        for (int i = 0; i < 6; i++) {
+            now += 30_000;
+            engine.tick();
+        }
+        assertEquals(0, engine.getSession().intervalIndex);
+        assertEquals(1, WorkoutMath.displaySeconds(engine.getSession()));
+        assertEquals(63, engine.getSession().elapsedSeconds);
+    }
+
+    @Test
+    void templatesAreIndependentOfWorkoutProgressAndFavoritesSortFirst() {
+        var template = walk("row");
+        template.elapsedSeconds = 100;
+        settings.saveTemplate(template);
+        template.name = "favorite";
+        settings.saveTemplate(template);
+        settings.toggleFavorite("favorite");
+        var first = settings.templates().getFirst();
+        assertEquals("favorite", first.name);
+        assertTrue(first.id.isEmpty());
+        assertEquals(0, first.elapsedSeconds);
+        first.name = "changed";
+        assertEquals("favorite", settings.templates().getFirst().name);
+        settings.removeTemplate("favorite");
+        assertFalse(settings.isFavorite("favorite"));
+    }
+
+    @Test
+    void calendarRangesExcludeFutureActivityAndCountWalksOnce() {
+        var row = walk("days");
+        row.elapsedSeconds = 240;
+        for (int i = 0; i < 4; i++) {
+            row.activityDays.add(new com.codex.desktreadmill.model.DailyActivity(now + i, 60, 1, 100, 5));
+        }
+        var totals = SessionStats.totalsBetween(List.of(row), now + 1, now + 3);
+        assertEquals(120, totals.elapsedSeconds);
+        assertEquals(200, totals.steps);
+        assertEquals(1, totals.sessionCount);
+        assertEquals(7, SessionStats.nextMilestone(3));
+        assertEquals(730, SessionStats.nextMilestone(365));
+    }
+
+    @Test
+    void delayedTickCreditsTimeInsideBreakAfterIdleBoundary() {
+        settings.setAutoPauseMinutes(1);
+        var interval = walk("late");
+        interval.modeId = SessionMode.INTERVAL.name();
+        interval.intervalWalkSeconds = interval.intervalBreakSeconds = 60;
+        engine.startSession(interval);
+        now += 45_000;
+        engine.tick();
+        now += 30_000;
+        engine.tick();
+        assertTrue(engine.isRunning());
+        assertEquals(60, interval.elapsedSeconds);
+        assertEquals(45, WorkoutMath.displaySeconds(interval));
+    }
 }

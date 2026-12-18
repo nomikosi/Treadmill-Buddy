@@ -22,6 +22,9 @@ public interface WorkoutFeedback {
     /** A pause or completion set at least one personal record. */
     void recordsBroken(RecordTracker.BrokenRecords records, SessionData session, UnitSystem units);
 
+    /** Reached a streak milestone on a walking day. */
+    default void streakMilestone(int days) {}
+
     /** Nobody has walked for {@code minutes}. */
     void moveReminderDue(int minutes);
 

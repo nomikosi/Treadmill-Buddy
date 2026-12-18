@@ -39,7 +39,7 @@ class StatsPanelTest {
             String[] lines = html.split("<br>");
             assertEquals(2, lines.length, html);
             assertTrue(lines[0].contains("Today") && lines[0].contains("7&nbsp;days"), lines[0]);
-            assertTrue(lines[1].contains("All&nbsp;time") && lines[1].contains("Streak"), lines[1]);
+            assertTrue(lines[1].contains("All&nbsp;time") && lines[1].contains("6-day&nbsp;streak"), lines[1]);
 
             String oneLine = html.replace("<br>", "   |   ").replaceAll("<[^>]+>", "").replace("&nbsp;", " ");
             int oneLineWidth = totals.getFontMetrics(totals.getFont()).stringWidth(oneLine);
@@ -47,6 +47,23 @@ class StatsPanelTest {
                     "on one line the totals set the panel's width and the tool window scrolled sideways: "
                             + totals.getPreferredSize().width + " vs " + oneLineWidth);
         });
+    }
+
+    @Test
+    void firstWalkShowsSingularStreakAndCenteredCalendar() throws Exception {
+        TreadmillSettings settings = new TreadmillSettings(directory.resolve("sessions.json"));
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                StatsPanel panel = new StatsPanel(settings);
+                panel.update(dailyWalks(1), UnitSystem.METRIC);
+                assertNotNull(findLabel(panel, "1-day&nbsp;streak"));
+                JLabel calendar = findLabel(panel, "This&nbsp;month");
+                assertNotNull(calendar);
+                assertEquals(JLabel.CENTER, calendar.getHorizontalAlignment());
+            });
+        } finally {
+            settings.dispose();
+        }
     }
 
     @Test

@@ -23,6 +23,7 @@ public final class SessionStats {
         public long steps;
         public double calories;
         public int sessionCount;
+        public long elapsedSeconds;
     }
 
     /** Progress toward a goal of this type, in its metric unit: steps, km, or kcal. */
@@ -40,12 +41,17 @@ public final class SessionStats {
      * breakdown and retain their original creation-date attribution.
      */
     public static Totals totalsSince(List<SessionData> sessions, long cutoffMillis) {
+        return totalsBetween(sessions, cutoffMillis, Long.MAX_VALUE);
+    }
+
+    public static Totals totalsBetween(List<SessionData> sessions, long cutoffMillis, long endExclusive) {
         Totals totals = new Totals();
         for (SessionData session : sessions) {
             if (session.elapsedSeconds == 0) {
                 continue;
             }
-            if (cutoffMillis == 0) {
+            if (cutoffMillis == 0 && endExclusive == Long.MAX_VALUE) {
+                totals.elapsedSeconds += session.elapsedSeconds;
                 totals.distanceKm += session.distanceKm;
                 totals.steps += session.steps;
                 totals.calories += session.calories;
@@ -54,9 +60,10 @@ public final class SessionStats {
             }
             boolean counted = false;
             for (DailyActivity day : activityDays(session)) {
-                if (day.dateMillis < cutoffMillis || day.elapsedSeconds == 0) {
+                if (day.dateMillis < cutoffMillis || day.dateMillis >= endExclusive || day.elapsedSeconds == 0) {
                     continue;
                 }
+                totals.elapsedSeconds += day.elapsedSeconds;
                 totals.distanceKm += day.distanceKm;
                 totals.steps += day.steps;
                 totals.calories += day.calories;
@@ -143,6 +150,13 @@ public final class SessionStats {
             }
         }
         return streak;
+    }
+
+    public static int nextMilestone(int streak) {
+        for (int days : new int[]{3, 7, 14, 30, 60, 100, 180, 365}) {
+            if (streak < days) return days;
+        }
+        return (streak / 365 + 1) * 365;
     }
 
     private static boolean walked(Map<Long, Double> byDay, LocalDate day) {

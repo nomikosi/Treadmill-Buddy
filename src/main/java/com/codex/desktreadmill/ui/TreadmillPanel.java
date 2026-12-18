@@ -3,6 +3,7 @@ package com.codex.desktreadmill.ui;
 import com.codex.desktreadmill.TreadmillBundle;
 import com.codex.desktreadmill.TreadmillNotifications;
 import com.codex.desktreadmill.calories.CalorieAlgorithm;
+import com.codex.desktreadmill.engine.IntervalController;
 import com.codex.desktreadmill.engine.WorkoutEngine;
 import com.codex.desktreadmill.engine.WorkoutInputs;
 import com.codex.desktreadmill.engine.WorkoutMath;
@@ -87,6 +88,7 @@ public final class TreadmillPanel extends JPanel implements WorkoutEngine.Listen
     private final JButton floatButton = new JButton(TreadmillBundle.message("button.floatClock"));
     private final JButton saveButton = new JButton(TreadmillBundle.message("button.saveSession"));
     private final JButton resetButton = new JButton(TreadmillBundle.message("button.reset"));
+    private final JBTextField sequenceField = new JBTextField();
     private final JButton newButton = new JButton(TreadmillBundle.message("button.new"));
     private final CardLayout targetCards = new CardLayout();
     /**
@@ -222,6 +224,7 @@ public final class TreadmillPanel extends JPanel implements WorkoutEngine.Listen
                 fatTargetField.setText(fatInput.display(session.targetFatKg, currentUnits));
             }
             if (changed.contains(SeenSession.Field.INTERVALS)) {
+                sequenceField.setText(session.extraIntervals);
                 walkMinutesField.setText(String.valueOf(session.intervalWalkSeconds / 60));
                 breakMinutesField.setText(String.valueOf(session.intervalBreakSeconds / 60));
             }
@@ -258,6 +261,7 @@ public final class TreadmillPanel extends JPanel implements WorkoutEngine.Listen
         JPanel intervalCard = FormBuilder.createFormBuilder()
                 .addLabeledComponent(new JBLabel(TreadmillBundle.message("panel.walkBlock")), walkMinutesField, 1, false)
                 .addLabeledComponent(new JBLabel(TreadmillBundle.message("panel.breakBlock")), breakMinutesField, 1, false)
+                .addLabeledComponent(new JBLabel(TreadmillBundle.message("panel.sequence")), sequenceField, 1, false)
                 .getPanel();
         JPanel emptyCard = new JPanel(new BorderLayout());
         targetPanel.add(emptyCard, SessionMode.MARATHON.name());
@@ -315,8 +319,46 @@ public final class TreadmillPanel extends JPanel implements WorkoutEngine.Listen
         buttons.add(saveButton);
         buttons.add(resetButton);
         buttons.add(newButton);
+        JButton templates = new JButton(TreadmillBundle.message("templates.title"));
+        templates.addActionListener(event -> showTemplates(templates));
+        buttons.add(templates);
         buttons.add(settingsButton);
         return buttons;
+    }
+
+    private void showTemplates(JButton anchor) {
+        var menu = new javax.swing.JPopupMenu();
+        menu.add(TreadmillBundle.message("templates.save")).addActionListener(event -> {
+            WorkoutInputs inputs = validatedInputs();
+            if (inputs == null) return;
+            String name = Messages.showInputDialog(project, TreadmillBundle.message("templates.prompt"),
+                    TreadmillBundle.message("templates.title"), null, sessionNameField.getText(), null);
+            if (name == null || name.isBlank()) return;
+            SessionData template = inputs.createSession(settings.getProfile());
+            template.name = name.trim();
+            if (settings.templates().stream().anyMatch(row -> row.name.equals(template.name))
+                    && Messages.showYesNoDialog(project, TreadmillBundle.message("templates.replace"),
+                    TreadmillBundle.message("templates.title"), Messages.getQuestionIcon()) != Messages.YES) return;
+            settings.saveTemplate(template);
+        });
+        var rows = settings.templates();
+        if (!rows.isEmpty()) menu.addSeparator();
+        for (SessionData template : rows) {
+            boolean favorite = settings.isFavorite(template.name);
+            var item = new javax.swing.JMenu((favorite ? "★ " : "") + template.name);
+            item.add(TreadmillBundle.message("templates.load")).addActionListener(event -> {
+                engine.clearSession();
+                populateFields(template);
+                seen.forget();
+                updateDisplay();
+            });
+            item.add(TreadmillBundle.message(favorite ? "templates.unstar" : "templates.star"))
+                    .addActionListener(event -> settings.toggleFavorite(template.name));
+            item.add(TreadmillBundle.message("templates.remove"))
+                    .addActionListener(event -> settings.removeTemplate(template.name));
+            menu.add(item);
+        }
+        menu.show(anchor, 0, anchor.getHeight());
     }
 
     private static JBLabel valueLabel() {
@@ -386,7 +428,7 @@ public final class TreadmillPanel extends JPanel implements WorkoutEngine.Listen
     private WorkoutInputs readInputs() {
         return new WorkoutInputs(selectedMode(), selectedAlgorithm(), parseSpeedKmh(), parseInclineOrDefault(),
                 parseDouble(calorieTargetField.getText()), fatInput.read(fatTargetField.getText(), currentUnits),
-                parseDouble(walkMinutesField.getText()), parseDouble(breakMinutesField.getText()));
+                parseDouble(walkMinutesField.getText()), parseDouble(breakMinutesField.getText()), sequenceField.getText().trim());
     }
 
     private WorkoutInputs validatedInputs() {
@@ -411,6 +453,7 @@ public final class TreadmillPanel extends JPanel implements WorkoutEngine.Listen
             case INCLINE -> TreadmillBundle.message("error.incline");
             case CALORIES -> TreadmillBundle.message("error.calories");
             case FAT -> TreadmillBundle.message("error.weightTarget");
+            case SEQUENCE -> TreadmillBundle.message("error.sequence");
             case WALK, BREAK -> TreadmillBundle.message("error.intervalMinutes");
             case BURN_RATE -> TreadmillBundle.message("error.zeroBurnRate");
             case TARGET_LIMIT -> TreadmillBundle.message("dialog.goalTooLarge.message");
@@ -426,6 +469,7 @@ public final class TreadmillPanel extends JPanel implements WorkoutEngine.Listen
             case FAT -> fatTargetField;
             case WALK -> walkMinutesField;
             case BREAK -> breakMinutesField;
+            case SEQUENCE -> sequenceField;
             case BURN_RATE, TARGET_LIMIT -> null;
         };
     }
@@ -453,6 +497,7 @@ public final class TreadmillPanel extends JPanel implements WorkoutEngine.Listen
         fatTargetField.setEnabled(targetsEditable);
         walkMinutesField.setEnabled(targetsEditable);
         breakMinutesField.setEnabled(targetsEditable);
+        sequenceField.setEnabled(targetsEditable);
         long seconds = session != null ? WorkoutMath.displaySeconds(session) : previewSecondsFromInputs();
         TimeFormatter.DisplayTime displayTime = TimeFormatter.displayTime(seconds);
         String clockPrefix = displayTime.getDayPrefix();
@@ -486,7 +531,8 @@ public final class TreadmillPanel extends JPanel implements WorkoutEngine.Listen
             targetLabel.setText(WorkoutText.kcal(session.targetCalories));
         } else if (mode == SessionMode.INTERVAL) {
             targetLabel.setText(WorkoutMath.hasIntervalBlocks(session)
-                    ? WorkoutText.intervalBlocks(session.intervalWalkSeconds / 60, session.intervalBreakSeconds / 60)
+                    ? WorkoutText.intervalBlocks(IntervalController.duration(session, true) / 60,
+                            IntervalController.duration(session, false) / 60)
                     : TreadmillBundle.message("panel.target.open"));
         } else {
             targetLabel.setText(WorkoutText.weight(session.targetFatKg, currentUnits));
@@ -496,6 +542,9 @@ public final class TreadmillPanel extends JPanel implements WorkoutEngine.Listen
                 ? TreadmillBundle.message("status.running")
                 : session.completed ? TreadmillBundle.message("status.complete") : TreadmillBundle.message("status.paused");
         if (mode == SessionMode.INTERVAL && WorkoutMath.hasIntervalBlocks(session) && engine.isRunning()) {
+            if (!session.extraIntervals.isBlank()) {
+                status += " " + (session.intervalIndex + 1) + "/" + IntervalController.pairs(session);
+            }
             status += session.intervalWalking
                     ? " - " + TreadmillBundle.message("status.interval.walk")
                     : " - " + TreadmillBundle.message("status.interval.break");
@@ -528,11 +577,11 @@ public final class TreadmillPanel extends JPanel implements WorkoutEngine.Listen
             }
             engine.setSessionName(sessionNameField.getText());
         }
-        boolean persisted = engine.persistNow();
+        var result = engine.saveAsync();
         if (showConfirmation) {
-            TreadmillNotifications.info(project,
+            result.thenAcceptAsync(persisted -> TreadmillNotifications.info(project,
                     TreadmillBundle.message("notification.title"),
-                    TreadmillBundle.message(persisted ? "notification.session.saved" : "notification.session.saveFailed"));
+                    TreadmillBundle.message(persisted ? "notification.session.saved" : "notification.session.saveFailed")), javax.swing.SwingUtilities::invokeLater);
         }
     }
 
@@ -647,6 +696,7 @@ public final class TreadmillPanel extends JPanel implements WorkoutEngine.Listen
             algorithmCombo.setSelectedItem(CalorieAlgorithm.fromId(session.algorithmId));
             calorieTargetField.setText(format(session.targetCalories));
             fatTargetField.setText(fatInput.display(session.targetFatKg, currentUnits));
+            sequenceField.setText(session.extraIntervals);
             if (session.intervalWalkSeconds > 0) {
                 walkMinutesField.setText(String.valueOf(session.intervalWalkSeconds / 60));
                 breakMinutesField.setText(String.valueOf(session.intervalBreakSeconds / 60));
@@ -728,6 +778,8 @@ public final class TreadmillPanel extends JPanel implements WorkoutEngine.Listen
         installInputValidator(calorieTargetField, WorkoutInputs.Field.CALORIES);
         installInputValidator(fatTargetField, WorkoutInputs.Field.FAT);
         installInputValidator(walkMinutesField, WorkoutInputs.Field.WALK);
+        sequenceField.setToolTipText(TreadmillBundle.message("error.sequence"));
+        installInputValidator(sequenceField, WorkoutInputs.Field.SEQUENCE);
         installInputValidator(breakMinutesField, WorkoutInputs.Field.BREAK);
     }
 
@@ -769,6 +821,7 @@ public final class TreadmillPanel extends JPanel implements WorkoutEngine.Listen
         calorieTargetField.getDocument().addDocumentListener(listener);
         fatTargetField.getDocument().addDocumentListener(listener);
         walkMinutesField.getDocument().addDocumentListener(listener);
+        sequenceField.getDocument().addDocumentListener(listener);
         breakMinutesField.getDocument().addDocumentListener(listener);
     }
 
